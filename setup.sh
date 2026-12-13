@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DB_NAME="${DB_NAME:-notes_app}"
+DB_USER="${DB_USER:-notes_app}"
+PASSWORD="${PASSWORD:-notes_app}"
+PORT="${PORT:-3000}"
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+SUDO=""
+[ "${EUID:-$(id -u)}" -ne 0 ] && SUDO="sudo"
+
+if ! command -v psql >/dev/null 2>&1; then
+  $SUDO apt-get update
+  $SUDO apt-get install -y postgresql postgresql-contrib
+fi
+
+$SUDO systemctl enable --now postgresql 2>/dev/null || $SUDO service postgresql start
+
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  if ! command -v curl >/dev/null 2>&1; then
+    $SUDO apt-get update && $SUDO apt-get install -y curl
+  fi
+  curl -fsSL https://deb.nodesource.com/setup_20.x | $SUDO -E bash -
+  $SUDO apt-get install -y nodejs
+fi
+
+$SUDO -u postgres psql -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}') THEN
+    CREATE ROLE ${DB_USER} WITH LOGIN PASSWORD '${PASSWORD}';
+  END IF;
+END \$\$;
+SQL
+
+$SUDO -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}'" | grep -q 1 \
+  || $SUDO -u postgres createdb -O "${DB_USER}" "${DB_NAME}"
+
+cd "$APP_DIR"
+npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+npm run build
+
+DATABASE_URL="postgres://${DB_USER}:${PASSWORD}@127.0.0.1:5432/${DB_NAME}"
+NODE_BIN="$(command -v node)"
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  $SUDO tee /etc/systemd/system/notes-app.service >/dev/null <<EOF
+[Unit]
+Description=Notes App (React 19 + Express + PostgreSQL)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=${APP_DIR}
+Environment=PORT=${PORT}
+Environment=DATABASE_URL=${DATABASE_URL}
+ExecStart=${NODE_BIN} server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable --now notes-app
+  $SUDO systemctl restart notes-app
+else
+  pkill -f "node server.js" || true
+  PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" server.js > /tmp/notes-app.log 2>&1 < /dev/null &
+fi
+
+for _ in $(seq 1 10); do
+  if curl -fsS "http://127.0.0.1:${PORT}/api/notes" >/dev/null 2>&1; then
+    echo "notes-app ready at http://0.0.0.0:${PORT}"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "notes-app failed to start on port ${PORT}" >&2
+exit 1

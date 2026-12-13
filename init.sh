@@ -1,0 +1,1 @@
+PORT=8080 PASSWORD=jawirmoncrot123 bash setup.sh
