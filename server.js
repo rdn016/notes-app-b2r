@@ -1,129 +1,111 @@
-import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import pg from 'pg';
 
-const { Pool } = pg;
-const PORT = Number(process.env.PORT || 3000);
-const DATABASE_URL = process.env.DATABASE_URL || 'postgres://notes_app:notes_app@127.0.0.1:5432/notes_app';
-const NOTES_DIR = path.resolve('data/notes');
-const FLAG_FILE = path.resolve('flag.txt');
+const hasReactServerCondition = process.execArgv.some(
+  (arg, i, arr) => arg === '--conditions=react-server' || (arg === '--conditions' && arr[i + 1] === 'react-server')
+);
 
-const pool = new Pool({ connectionString: DATABASE_URL });
-const sessions = new Map();
-
-const md5 = (v) => crypto.createHash('md5').update(String(v)).digest('hex');
-
-const parseCookies = (header = '') =>
-  Object.fromEntries(
-    header
-      .split(';')
-      .map((c) => c.trim())
-      .filter(Boolean)
-      .map((c) => {
-        const i = c.indexOf('=');
-        return i === -1 ? [c, ''] : [c.slice(0, i), decodeURIComponent(c.slice(i + 1))];
-      })
+if (!hasReactServerCondition) {
+  const res = spawnSync(
+    process.execPath,
+    ['--conditions', 'react-server', ...process.execArgv, ...process.argv.slice(1)],
+    { stdio: 'inherit' }
   );
-
-const normalizeTags = (raw = '') =>
-  [...new Set(String(raw).split(',').map((t) => t.trim()).filter(Boolean))].join(',');
-
-const parseTags = (raw = '') =>
-  String(raw).split(',').map((t) => t.trim()).filter(Boolean);
-
-function getSession(req) {
-  const sid = parseCookies(req.headers.cookie).sid;
-  return sid ? sessions.get(sid) || null : null;
+  process.exit(res.status ?? 1);
 }
 
-function setSession(res, data) {
-  const sid = crypto.randomBytes(32).toString('hex');
-  sessions.set(sid, data);
-  res.setHeader('Set-Cookie', `sid=${sid}; HttpOnly; Path=/; SameSite=Lax`);
-}
-
-function clearSession(req, res) {
-  const sid = parseCookies(req.headers.cookie).sid;
-  if (sid) sessions.delete(sid);
-  res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
-}
-
-async function initDb() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id SERIAL PRIMARY KEY,
-      username TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
-      is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS notes (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      tags TEXT NOT NULL DEFAULT '',
-      is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
-      is_public BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS flag (
-      id SERIAL PRIMARY KEY,
-      flag TEXT NOT NULL
-    );
-  `);
-
-  await pool.query(`
-    INSERT INTO users (username, password_hash, is_admin)
-    VALUES ('admin', '613604bf907ae260ff021c29f17d85fa', TRUE)
-    ON CONFLICT (username) DO NOTHING
-  `);
-
-  const flagCount = await pool.query('SELECT COUNT(*)::int AS c FROM flag');
-  if (flagCount.rows[0].c === 0) {
-    const flagText = fs.existsSync(FLAG_FILE) ? fs.readFileSync(FLAG_FILE, 'utf8').trim() : 'SCM{flag}';
-    await pool.query(`INSERT INTO flag (flag) VALUES ('${flagText.replace(/'/g, "''")}')`);
-  }
-
-  const notesCount = await pool.query('SELECT COUNT(*)::int AS c FROM notes');
-  if (notesCount.rows[0].c === 0) {
-    const seeds = [
-      [
-        'Hari ke-14: Katanya Cuma Nyaman',
-        'Tiga bulan terakhir rasanya kayak lagi jalan bareng menuju sesuatu yang pasti. Tiap malam telponan sampai ketiduran, tiap akhir pekan selalu ada aja alasan buat ketemu di kedai kopi langganan.\n\nTadi sore akhirnya aku beranikan diri nanya, "Kita ini sebenernya apa?"\nJawabannya singkat, tenang, tapi langsung bikin dada sesak: "Aku nyaman banget sama kamu, tapi aku belum siap punya hubungan sama siapa-siapa."\n\nTernyata selama ini aku bukan tujuan, cuma tempat singgah pas dia lagi sepi.',
-        'jurnal,php,curhat',
-        true,
-        true,
-      ],
-      [
-        'Pesan yang Cuma Dibaca',
-        'Pagi ini kirim pesan singkat: "Jangan lupa sarapan ya."\nCentang biru dari jam 08.12, sampai malam nggak ada balasan. Tapi story-nya baru update lagi ketawa-ketawa bareng teman kantornya.\n\nNggak marah sih, cuma akhirnya sadar: kalau seseorang memang mau, sibuk kayak apa pun pasti ada satu menit buat balas. Yang nggak ada itu bukan waktunya, tapi niatnya.',
-        'jurnal,php,realita',
-        false,
-        true,
-      ],
-      [
-        'Belajar Berhenti Berharap',
-        'Hari ini akhirnya aku mute notifikasi chat-nya dan hapus kontak pintasan di layar utama. Berat banget di awal, tangan masih refleks buka aplikasi tiap beberapa menit sekali.\n\nTapi anehnya, malam ini kepala terasa jauh lebih tenang. Nggak ada lagi overthinking nunggu balasan atau nebak-nebak arti emotikon. Mungkin kena PHP kali ini memang mahal bayarannya, tapi setidaknya aku belajar satu hal: jangan pernah kasih perlakuan prioritas ke orang yang cuma anggap kita pilihan cadangan.',
-        'jurnal,moveon,refleksi',
-        false,
-        true,
-      ],
-    ];
-    for (const [title, content, tags, pinned, pub] of seeds) {
-      await pool.query(
-        'INSERT INTO notes (title, content, tags, is_pinned, is_public) VALUES ($1, $2, $3, $4, $5)',
-        [title, content, tags, pinned, pub]
-      );
-    }
-  }
-}
+const { renderToPipeableStream, decodeReply, decodeAction } = await import('react-server-dom-webpack/server');
+const {
+  PORT,
+  NOTES_DIR,
+  pool,
+  md5,
+  normalizeTags,
+  parseTags,
+  getSession,
+  setSession,
+  clearSession,
+  requestContext,
+  initDb,
+} = await import('./lib/store.js');
+const { actionRegistry } = await import('./rsc/actions.js');
+const { buildRscPayload } = await import('./rsc/views.js');
 
 const app = express();
 app.use(express.json());
+
+function sendFlight(res, model, status = 200) {
+  res.status(status);
+  res.setHeader('Content-Type', 'text/x-component; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  const { pipe } = renderToPipeableStream(model, {}, {
+    onError(err) {
+      console.error('RSC stream error:', err);
+    },
+  });
+  pipe(res);
+}
+
+async function readRscBody(req) {
+  const ct = String(req.headers['content-type'] || '');
+  if (ct.includes('multipart/form-data')) {
+    const webReq = new Request('http://localhost/rsc', {
+      method: 'POST',
+      headers: req.headers,
+      body: req,
+      duplex: 'half',
+    });
+    return await webReq.formData();
+  }
+  return typeof req.body === 'string' ? req.body : '';
+}
+
+app.get('/rsc', async (req, res) => {
+  try {
+    const payload = await buildRscPayload({
+      view: String(req.query.view || 'home'),
+      query: req.query,
+      user: getSession(req),
+    });
+    sendFlight(res, payload);
+  } catch (err) {
+    sendFlight(res, { user: getSession(req), error: err.message }, 500);
+  }
+});
+
+app.post('/rsc', express.text({ type: 'text/plain', limit: '2mb' }), async (req, res) => {
+  try {
+    const body = await readRscBody(req);
+    const actionId = req.headers['rsc-action'] ? String(req.headers['rsc-action']) : '';
+
+    if (actionId) {
+      const fn = actionRegistry.get(actionId);
+      if (!fn) {
+        return sendFlight(res, { ok: false, error: `Unknown server action: ${actionId}` }, 404);
+      }
+      const args = await decodeReply(body, {});
+      const result = await requestContext.run({ req, res }, () =>
+        fn(...(Array.isArray(args) ? args : [args]))
+      );
+      return sendFlight(res, { ok: true, result });
+    }
+
+    if (body instanceof FormData) {
+      const action = await decodeAction(body, {});
+      if (!action) {
+        return sendFlight(res, { ok: false, error: 'Missing server action' }, 400);
+      }
+      const result = await requestContext.run({ req, res }, () => action());
+      return sendFlight(res, { ok: true, result });
+    }
+
+    return sendFlight(res, { ok: false, error: 'Invalid RSC action request' }, 400);
+  } catch (err) {
+    return sendFlight(res, { ok: false, error: err.message || 'Server action failed' }, 400);
+  }
+});
 
 // Auth & current user
 app.get('/api/me', (req, res) => {
@@ -411,7 +393,9 @@ app.post('/api/admin/files', requireAdmin, (req, res) => {
 const distDir = path.resolve('dist');
 app.use(express.static(distDir));
 app.get('*', (req, res) => {
-  if (req.path.startsWith('/api')) return res.status(404).json({ error: 'Not found' });
+  if (req.path.startsWith('/api') || req.path.startsWith('/rsc')) {
+    return res.status(404).json({ error: 'Not found' });
+  }
   res.sendFile(path.join(distDir, 'index.html'));
 });
 

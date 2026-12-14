@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 
 const procs = [
-  spawn(process.execPath, ['server.js'], { stdio: 'inherit' }),
+  spawn(process.execPath, ['--conditions', 'react-server', 'server.js'], { stdio: 'inherit' }),
   spawn(process.execPath, ['node_modules/vite/bin/vite.js'], { stdio: 'inherit' }),
 ];
 

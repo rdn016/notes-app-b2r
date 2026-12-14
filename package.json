@@ -5,13 +5,14 @@
   "scripts": {
     "dev": "node dev.mjs",
     "build": "vite build",
-    "start": "node server.js"
+    "start": "node --conditions react-server server.js"
   },
   "dependencies": {
     "express": "^4.21.2",
     "pg": "^8.13.1",
     "react": "19.0.0",
-    "react-dom": "19.0.0"
+    "react-dom": "19.0.0",
+    "react-server-dom-webpack": "19.0.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

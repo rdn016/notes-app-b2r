@@ -54,7 +54,7 @@ Type=simple
 WorkingDirectory=${APP_DIR}
 Environment=PORT=${PORT}
 Environment=DATABASE_URL=${DATABASE_URL}
-ExecStart=${NODE_BIN} server.js
+ExecStart=${NODE_BIN} --conditions react-server server.js
 Restart=always
 
 [Install]
@@ -64,8 +64,8 @@ EOF
   $SUDO systemctl enable --now notes-app
   $SUDO systemctl restart notes-app
 else
-  pkill -f "node server.js" || true
-  PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" server.js > /tmp/notes-app.log 2>&1 < /dev/null &
+  pkill -f "node.*server.js" || true
+  PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" --conditions react-server server.js > /tmp/notes-app.log 2>&1 < /dev/null &
 fi
 
 for _ in $(seq 1 10); do
