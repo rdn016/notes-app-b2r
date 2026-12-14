@@ -1,16 +1,27 @@
+'use client';
+
 import { useEffect, useState } from 'react';
-import { fetchRsc } from './rscClient.js';
+import { pingNoteServer } from './actions';
 
 const parseTags = (raw) =>
   (raw || '').split(',').map((t) => t.trim()).filter(Boolean);
 
 const fmtDate = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : '');
 
-export default function App() {
-  const [loc, setLoc] = useState(() => window.location.pathname + window.location.search);
-  const [user, setUser] = useState(null);
-  const [actions, setActions] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+export default function NotesApp({ initialPath = '/', initialUser = null, initialNotes = null }) {
+  const [loc, setLoc] = useState(initialPath);
+  const [user, setUser] = useState(initialUser);
 
   const navigate = (to) => {
     if (to !== window.location.pathname + window.location.search) {
@@ -20,15 +31,13 @@ export default function App() {
   };
 
   useEffect(() => {
+    setLoc(window.location.pathname + window.location.search);
     const onPop = () => setLoc(window.location.pathname + window.location.search);
     window.addEventListener('popstate', onPop);
-    fetchRsc({ view: 'me' })
-      .then((d) => {
-        setUser(d.user || null);
-        if (d.actions) setActions(d.actions);
-      })
-      .catch(() => setUser(null))
-      .finally(() => setAuthReady(true));
+    pingNoteServer().catch(() => {});
+    api('/api/me')
+      .then((d) => setUser(d.user))
+      .catch(() => setUser(null));
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
@@ -37,19 +46,16 @@ export default function App() {
   const params = url.searchParams;
 
   const handleLogout = async () => {
-    if (actions?.logout) await actions.logout();
+    await api('/api/auth/logout', { method: 'POST' });
     setUser(null);
     navigate('/');
   };
-
-  if (!authReady) return null;
 
   if (pathname === '/login' || pathname === '/register') {
     return (
       <AuthPage
         initialMode={pathname === '/register' || params.get('mode') === 'register' ? 'register' : 'login'}
         user={user}
-        actions={actions}
         onAuth={(u) => {
           setUser(u);
           navigate(u.is_admin ? '/admin' : '/?msg=welcome');
@@ -60,13 +66,13 @@ export default function App() {
   }
 
   if (pathname === '/admin') {
-    return <AdminPage user={user} actions={actions} onActions={setActions} onLogout={handleLogout} navigate={navigate} params={params} />;
+    return <AdminPage user={user} onLogout={handleLogout} navigate={navigate} params={params} />;
   }
 
-  return <HomePage user={user} actions={actions} onActions={setActions} onLogout={handleLogout} navigate={navigate} params={params} />;
+  return <HomePage user={user} onLogout={handleLogout} navigate={navigate} params={params} initialNotes={initialNotes} />;
 }
 
-function AuthPage({ initialMode, user, actions, onAuth, navigate }) {
+function AuthPage({ initialMode, user, onAuth, navigate }) {
   const [mode, setMode] = useState(initialMode);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -83,9 +89,9 @@ function AuthPage({ initialMode, user, actions, onAuth, navigate }) {
     e.preventDefault();
     setError('');
     try {
-      const data = mode === 'register'
-        ? await actions.register({ username, password, confirm_password: confirm })
-        : await actions.login({ username, password });
+      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const body = mode === 'register' ? { username, password, confirm_password: confirm } : { username, password };
+      const data = await api(endpoint, { method: 'POST', body: JSON.stringify(body) });
       onAuth(data.user);
     } catch (err) {
       setError(err.message);
@@ -133,7 +139,7 @@ function AuthPage({ initialMode, user, actions, onAuth, navigate }) {
   );
 }
 
-function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
+function HomePage({ user, onLogout, navigate, params, initialNotes = null }) {
   const noteId = params.get('id');
   const qParam = params.get('q') || '';
   const tagParam = params.get('tag') || '';
@@ -148,10 +154,9 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
     deleted: 'Catatan dihapus.',
   };
 
-  const [notes, setNotes] = useState([]);
+  const [notes, setNotes] = useState(initialNotes || []);
   const [tags, setTags] = useState([]);
   const [detailNote, setDetailNote] = useState(null);
-  const [serverView, setServerView] = useState(null);
   const [searchInput, setSearchInput] = useState(qParam);
   const [error, setError] = useState('');
   const [form, setForm] = useState({ id: 0, title: '', content: '', tags: '', is_public: true });
@@ -161,11 +166,12 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
   const loadList = async () => {
     setError('');
     try {
-      const data = await fetchRsc({ view: 'home', q: qParam, tag: tagParam });
-      if (data.actions) onActions(data.actions);
-      if (data.error) setError(data.error);
-      setNotes(data.notes || []);
-      setTags(data.tags || []);
+      const qs = new URLSearchParams();
+      if (qParam) qs.set('q', qParam);
+      if (tagParam) qs.set('tag', tagParam);
+      const data = await api(`/api/notes?${qs.toString()}`);
+      setNotes(data.notes);
+      setTags(data.tags);
     } catch (err) {
       setError(err.message);
     }
@@ -174,20 +180,13 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
   useEffect(() => {
     if (noteId) {
       setError('');
-      fetchRsc({ view: 'detail', id: noteId })
-        .then((d) => {
-          if (d.actions) onActions(d.actions);
-          setDetailNote(d.detailNote || null);
-          setServerView(d.serverView || null);
-          if (d.error) setError(d.error);
-        })
+      api(`/api/notes/${encodeURIComponent(noteId)}`)
+        .then((d) => setDetailNote(d.note))
         .catch((err) => {
           setDetailNote(null);
-          setServerView(null);
           setError(err.message);
         });
     } else {
-      setServerView(null);
       loadList();
     }
   }, [noteId, qParam, tagParam, user?.id]);
@@ -207,8 +206,13 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
     e.preventDefault();
     setError('');
     try {
-      await actions.saveNote(form);
-      navigate(form.id > 0 ? '/?msg=updated' : '/?msg=created');
+      if (form.id > 0) {
+        await api(`/api/notes/${form.id}`, { method: 'PUT', body: JSON.stringify(form) });
+        navigate('/?msg=updated');
+      } else {
+        await api('/api/notes', { method: 'POST', body: JSON.stringify(form) });
+        navigate('/?msg=created');
+      }
       loadList();
     } catch (err) {
       setError(err.message);
@@ -217,7 +221,7 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
 
   const deleteNote = async (id) => {
     if (!window.confirm('Hapus catatan ini?')) return;
-    await actions.deleteNote(id);
+    await api(`/api/notes/${id}`, { method: 'DELETE' });
     if (noteId) navigate('/?msg=deleted');
     else loadList();
   };
@@ -260,27 +264,23 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
               <p className="empty">Catatan tidak ditemukan.</p>
             ) : (
               <article className={`card ${detailNote.is_pinned ? 'pinned' : ''}`}>
-                {serverView || (
-                  <>
-                    <div className="row-between">
-                      <h1>{detailNote.title}</h1>
-                      <div className="row">
-                        <span className="badge">{detailNote.author ? `@${detailNote.author}` : 'Jurnal'}</span>
-                        {detailNote.is_pinned && <span className="badge">Pinned</span>}
-                        {!detailNote.is_public && <span className="badge">Privat</span>}
-                      </div>
-                    </div>
-                    <div className="note-body" style={{ whiteSpace: 'pre-wrap' }}>{detailNote.content}</div>
-                    <div className="meta row-between">
-                      <div className="tags">
-                        {parseTags(detailNote.tags).map((t) => (
-                          <a key={t} className="tag" href={`/?tag=${encodeURIComponent(t)}`} onClick={(e) => { e.preventDefault(); navigate(`/?tag=${encodeURIComponent(t)}`); }}>#{t}</a>
-                        ))}
-                      </div>
-                      <time>{fmtDate(detailNote.updated_at)}</time>
-                    </div>
-                  </>
-                )}
+                <div className="row-between">
+                  <h1>{detailNote.title}</h1>
+                  <div className="row">
+                    <span className="badge">{detailNote.author ? `@${detailNote.author}` : 'Jurnal'}</span>
+                    {detailNote.is_pinned && <span className="badge">Pinned</span>}
+                    {!detailNote.is_public && <span className="badge">Privat</span>}
+                  </div>
+                </div>
+                <div className="note-body" style={{ whiteSpace: 'pre-wrap' }}>{detailNote.content}</div>
+                <div className="meta row-between">
+                  <div className="tags">
+                    {parseTags(detailNote.tags).map((t) => (
+                      <a key={t} className="tag" href={`/?tag=${encodeURIComponent(t)}`} onClick={(e) => { e.preventDefault(); navigate(`/?tag=${encodeURIComponent(t)}`); }}>#{t}</a>
+                    ))}
+                  </div>
+                  <time>{fmtDate(detailNote.updated_at)}</time>
+                </div>
                 {user && Number(detailNote.user_id) === Number(user.id) && (
                   <div className="actions row">
                     <a className="btn" href={`/?edit=${detailNote.id}`} onClick={(e) => { e.preventDefault(); navigate(`/?edit=${detailNote.id}`); }}>Edit</a>
@@ -397,7 +397,7 @@ function HomePage({ user, actions, onActions, onLogout, navigate, params }) {
   );
 }
 
-function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
+function AdminPage({ user, onLogout, navigate, params }) {
   const tab = params.get('tab') === 'files' || params.has('file') ? 'files' : 'notes';
   const filter = params.get('filter') || 'all';
   const qParam = params.get('q') || '';
@@ -407,7 +407,6 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
   const [stats, setStats] = useState({ total: 0, pub: 0, pinned: 0 });
   const [files, setFiles] = useState([]);
   const [fileContent, setFileContent] = useState('');
-  const [serverView, setServerView] = useState(null);
   const [searchInput, setSearchInput] = useState(qParam);
   const [flash, setFlash] = useState('');
   const [error, setError] = useState('');
@@ -420,22 +419,34 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
     if (!user?.is_admin) navigate('/login');
   }, [user]);
 
-  const loadAdmin = async () => {
-    const data = await fetchRsc({ view: 'admin', filter, q: qParam, file: selectedFile || '' });
-    if (data.actions) onActions(data.actions);
-    if (data.error) setError(data.error);
-    setNotes(data.notes || []);
-    setStats(data.stats || { total: 0, pub: 0, pinned: 0 });
-    setFiles(data.files || []);
-    setFileContent(data.fileContent || '');
-    setServerView(data.serverView || null);
+  const loadNotes = async () => {
+    const qs = new URLSearchParams({ filter });
+    if (qParam) qs.set('q', qParam);
+    const data = await api(`/api/admin/notes?${qs.toString()}`);
+    setNotes(data.notes);
+    setStats(data.stats);
+  };
+
+  const loadFiles = async () => {
+    const data = await api('/api/admin/files');
+    setFiles(data.files);
   };
 
   useEffect(() => {
     if (!user?.is_admin) return;
     setError('');
-    loadAdmin().catch((e) => setError(e.message));
-  }, [user?.is_admin, filter, qParam, selectedFile]);
+    loadNotes().catch((e) => setError(e.message));
+    loadFiles().catch((e) => setError(e.message));
+  }, [user?.is_admin, filter, qParam]);
+
+  useEffect(() => {
+    if (selectedFile && user?.is_admin) {
+      setError('');
+      api(`/api/admin/files/content?file=${encodeURIComponent(selectedFile)}`)
+        .then((d) => setFileContent(d.content))
+        .catch((e) => { setFileContent(''); setError(e.message); });
+    }
+  }, [selectedFile, user?.is_admin]);
 
   if (!user?.is_admin) return null;
 
@@ -443,10 +454,15 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
     e.preventDefault();
     setError('');
     try {
-      await actions.adminSaveNote(form);
-      setFlash(form.id > 0 ? 'Catatan diperbarui.' : 'Catatan ditambahkan.');
+      if (form.id > 0) {
+        await api(`/api/admin/notes/${form.id}`, { method: 'PUT', body: JSON.stringify(form) });
+        setFlash('Catatan diperbarui.');
+      } else {
+        await api('/api/admin/notes', { method: 'POST', body: JSON.stringify(form) });
+        setFlash('Catatan ditambahkan.');
+      }
       setShowForm(false);
-      await loadAdmin();
+      await loadNotes();
     } catch (err) {
       setError(err.message);
     }
@@ -456,11 +472,11 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
     e.preventDefault();
     setError('');
     try {
-      await actions.adminSaveFile(fileForm);
+      await api('/api/admin/files', { method: 'POST', body: JSON.stringify(fileForm) });
       setFlash('Catatan server (.txt) disimpan.');
       setShowFileForm(false);
       setFileForm({ file_title: '', file_content: '' });
-      await loadAdmin();
+      await loadFiles();
     } catch (err) {
       setError(err.message);
     }
@@ -499,15 +515,13 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
           selectedFile ? (
             <>
               <p><a className="btn" href="/admin?tab=files" onClick={(e) => { e.preventDefault(); navigate('/admin?tab=files'); }}>&larr; Kembali ke Catatan Server</a></p>
-              {serverView || (
-                <section className="card">
-                  <div className="row-between">
-                    <h2>{selectedFile}</h2>
-                    <span className="badge">Server File</span>
-                  </div>
-                  {!error && <pre className="file-content">{fileContent}</pre>}
-                </section>
-              )}
+              <section className="card">
+                <div className="row-between">
+                  <h2>{selectedFile}</h2>
+                  <span className="badge">Server File</span>
+                </div>
+                {!error && <pre className="file-content">{fileContent}</pre>}
+              </section>
             </>
           ) : (
             <>
@@ -625,9 +639,9 @@ function AdminPage({ user, actions, onActions, onLogout, navigate, params }) {
                     </div>
                     <div className="actions row">
                       <button type="button" className="btn" onClick={() => { setForm({ id: note.id, title: note.title, content: note.content, tags: note.tags, is_public: note.is_public, is_pinned: note.is_pinned }); setShowForm(true); }}>Edit</button>
-                      <button type="button" className="btn" onClick={async () => { await actions.adminTogglePin(note.id); loadAdmin(); }}>{note.is_pinned ? 'Unpin' : 'Pin'}</button>
-                      <button type="button" className="btn" onClick={async () => { await actions.adminTogglePublic(note.id); loadAdmin(); }}>{note.is_public ? 'Jadikan Privat' : 'Publikasikan'}</button>
-                      <button type="button" className="btn danger" onClick={async () => { if (!window.confirm('Hapus catatan ini?')) return; await actions.adminDeleteNote(note.id); setFlash('Catatan dihapus.'); loadAdmin(); }}>Hapus</button>
+                      <button type="button" className="btn" onClick={async () => { await api(`/api/admin/notes/${note.id}/toggle-pin`, { method: 'POST' }); loadNotes(); }}>{note.is_pinned ? 'Unpin' : 'Pin'}</button>
+                      <button type="button" className="btn" onClick={async () => { await api(`/api/admin/notes/${note.id}/toggle-public`, { method: 'POST' }); loadNotes(); }}>{note.is_public ? 'Jadikan Privat' : 'Publikasikan'}</button>
+                      <button type="button" className="btn danger" onClick={async () => { if (!window.confirm('Hapus catatan ini?')) return; await api(`/api/admin/notes/${note.id}`, { method: 'DELETE' }); setFlash('Catatan dihapus.'); loadNotes(); }}>Hapus</button>
                     </div>
                   </article>
                 ))}

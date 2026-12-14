@@ -37,16 +37,26 @@ $SUDO -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME
   || $SUDO -u postgres createdb -O "${DB_USER}" "${DB_NAME}"
 
 cd "$APP_DIR"
-npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-npm run build
+NODE_BIN="$(command -v node)"
+NPM_BIN="$(command -v npm)"
+if [[ "$NPM_BIN" == /mnt/* ]]; then
+  NPM_CLI="$(dirname "$NPM_BIN")/node_modules/npm/bin/npm-cli.js"
+  "$NODE_BIN" "$NPM_CLI" install --cache /tmp/npm-cache-wsl --no-audit --no-fund
+else
+  npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+fi
+"$NODE_BIN" "${APP_DIR}/node_modules/next/dist/bin/next" build
 
 DATABASE_URL="postgres://${DB_USER}:${PASSWORD}@127.0.0.1:5432/${DB_NAME}"
-NODE_BIN="$(command -v node)"
+
+$SUDO pkill -f "next-server" || true
+$SUDO pkill -f "next start" || true
+$SUDO pkill -f "notes-app.*server.js" || true
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   $SUDO tee /etc/systemd/system/notes-app.service >/dev/null <<EOF
 [Unit]
-Description=Notes App (React 19 + Express + PostgreSQL)
+Description=Notes App (Next.js 16 + PostgreSQL)
 After=network.target postgresql.service
 
 [Service]
@@ -54,7 +64,7 @@ Type=simple
 WorkingDirectory=${APP_DIR}
 Environment=PORT=${PORT}
 Environment=DATABASE_URL=${DATABASE_URL}
-ExecStart=${NODE_BIN} --conditions react-server server.js
+ExecStart=${NODE_BIN} ${APP_DIR}/node_modules/next/dist/bin/next start -H 0.0.0.0 -p ${PORT}
 Restart=always
 
 [Install]
@@ -64,8 +74,7 @@ EOF
   $SUDO systemctl enable --now notes-app
   $SUDO systemctl restart notes-app
 else
-  pkill -f "node.*server.js" || true
-  PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" --conditions react-server server.js > /tmp/notes-app.log 2>&1 < /dev/null &
+  PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" "${APP_DIR}/node_modules/next/dist/bin/next" start -H 0.0.0.0 -p "$PORT" > /tmp/notes-app.log 2>&1 < /dev/null &
 fi
 
 for _ in $(seq 1 10); do

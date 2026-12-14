@@ -1,21 +1,16 @@
 {
   "name": "notes-app",
   "private": true,
-  "type": "module",
   "scripts": {
-    "dev": "node dev.mjs",
-    "build": "vite build",
-    "start": "node --conditions react-server server.js"
+    "dev": "next dev -H 0.0.0.0 -p 3000",
+    "build": "next build",
+    "start": "next start -H 0.0.0.0 -p 3000"
   },
   "dependencies": {
-    "express": "^4.21.2",
+    "next": "16.0.0",
     "pg": "^8.13.1",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "react-server-dom-webpack": "19.0.0"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^6.0.0"
   }
 }
