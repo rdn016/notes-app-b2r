@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+  echo "Jangan jalankan setup.sh sebagai root. Jalankan sebagai user biasa (pakai sudo hanya saat diminta)." >&2
+  exit 1
+fi
+
+RUN_USER="${RUN_USER:-$(id -un)}"
+if [ "$RUN_USER" = "root" ]; then
+  echo "RUN_USER tidak boleh root." >&2
+  exit 1
+fi
+RUN_GROUP="$(id -gn "$RUN_USER")"
+
 DB_NAME="${DB_NAME:-notes_app}"
 DB_USER="${DB_USER:-notes_app}"
 PASSWORD="${PASSWORD:-notes_app}"
 PORT="${PORT:-3000}"
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
-SUDO=""
-[ "${EUID:-$(id -u)}" -ne 0 ] && SUDO="sudo"
+SUDO="sudo"
 
 if ! command -v psql >/dev/null 2>&1; then
   $SUDO apt-get update
@@ -49,11 +60,8 @@ fi
 
 DATABASE_URL="postgres://${DB_USER}:${PASSWORD}@127.0.0.1:5432/${DB_NAME}"
 
-$SUDO pkill -f "next-server" || true
-$SUDO pkill -f "next start" || true
-$SUDO pkill -f "notes-app.*server.js" || true
-
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  $SUDO systemctl stop notes-app 2>/dev/null || true
   $SUDO tee /etc/systemd/system/notes-app.service >/dev/null <<EOF
 [Unit]
 Description=Notes App (Next.js 16 + PostgreSQL)
@@ -61,6 +69,8 @@ After=network.target postgresql.service
 
 [Service]
 Type=simple
+User=${RUN_USER}
+Group=${RUN_GROUP}
 WorkingDirectory=${APP_DIR}
 Environment=PORT=${PORT}
 Environment=DATABASE_URL=${DATABASE_URL}
@@ -74,6 +84,7 @@ EOF
   $SUDO systemctl enable --now notes-app
   $SUDO systemctl restart notes-app
 else
+  $SUDO pkill -f "${APP_DIR}/node_modules/next/dist/bin/next" || true
   PORT="$PORT" DATABASE_URL="$DATABASE_URL" nohup setsid "$NODE_BIN" "${APP_DIR}/node_modules/next/dist/bin/next" start -H 0.0.0.0 -p "$PORT" > /tmp/notes-app.log 2>&1 < /dev/null &
 fi
 
