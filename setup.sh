@@ -11,7 +11,6 @@ if [ "$RUN_USER" = "root" ]; then
   echo "RUN_USER tidak boleh root." >&2
   exit 1
 fi
-RUN_GROUP="$(id -gn "$RUN_USER")"
 
 DB_NAME="${DB_NAME:-notes_app}"
 DB_USER="${DB_USER:-notes_app}"
@@ -19,6 +18,11 @@ PASSWORD="${PASSWORD:-notes_app}"
 PORT="${PORT:-3000}"
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 SUDO="sudo"
+
+if ! id "$RUN_USER" >/dev/null 2>&1; then
+  $SUDO useradd -m -s /bin/bash "$RUN_USER"
+fi
+RUN_GROUP="$(id -gn "$RUN_USER")"
 
 if ! command -v psql >/dev/null 2>&1; then
   $SUDO apt-get update
@@ -62,6 +66,7 @@ DATABASE_URL="postgres://${DB_USER}:${PASSWORD}@127.0.0.1:5432/${DB_NAME}"
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   $SUDO systemctl stop notes-app 2>/dev/null || true
+  [ "$RUN_USER" != "$(id -un)" ] && $SUDO chown -R "${RUN_USER}:${RUN_GROUP}" "${APP_DIR}/.next" "${APP_DIR}/data" 2>/dev/null || true
   $SUDO tee /etc/systemd/system/notes-app.service >/dev/null <<EOF
 [Unit]
 Description=Notes App (Next.js 16 + PostgreSQL)
